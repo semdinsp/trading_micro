@@ -56,7 +56,7 @@ defmodule Mix.Tasks.Micro.Open30 do
       end
 
     {sessions, skips, notes} = load_sessions(hub, from, to)
-    {regimes, regime_note} = regimes(signal, from, to)
+    {regimes, regime_note} = TradingMicro.Regimes.previous_session(signal, from, to)
 
     notes =
       [
@@ -125,29 +125,5 @@ defmodule Mix.Tasks.Micro.Open30 do
     )
   catch
     kind, reason -> {:error, {kind, reason}}
-  end
-
-  # %{session_date => previous session's %{vol:, trend:}}.
-  defp regimes(signal, from, to) do
-    rows =
-      :erpc.call(
-        signal,
-        TradingSignal.Regime,
-        :sessions_between,
-        [Date.add(from, -10), to],
-        :timer.seconds(30)
-      )
-
-    map =
-      rows
-      |> Enum.chunk_every(2, 1, :discard)
-      |> Map.new(fn [prev, cur] ->
-        {cur.session_date, %{vol: prev.vol_state, trend: prev.trend_state}}
-      end)
-
-    {map,
-     "Regimes: #{map_size(map)} sessions labelled from trading_signal's regime_sessions (previous session's label)."}
-  catch
-    kind, reason -> {%{}, "Regimes: unavailable (#{inspect({kind, reason})}); no regime split."}
   end
 end
