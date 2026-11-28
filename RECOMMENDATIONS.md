@@ -108,24 +108,37 @@ The split was a one-off read-only script over `trading_backtest.second_quotes`, 
 
 ### Breakouts with bracket exits, in stressed markets: they lose
 
-From mid-October the market turned volatile. Of 31 recorded sessions up to 2026-11-27, `trading_signal` labels 18 `stressed` (VIX up to 27.6 on 11-05), 12 `normal` and 1 `calm`. That raised the question of whether breakouts pay in a volatile market if the exit is a bracket instead of a fixed hold. `mix micro.bracket` tests it. Each 20 m Donchian breakout, from the same breakouts as `mix micro.breakout`, gets an OCO stop and target at multiples of σ, the trailing 20 m realized volatility scaled to 5 m (median about 8 bps). The first one hit wins, otherwise the trade exits at 60 m. Regime is the **previous** session's label. The test is across days, because the trades within a day overlap.
+From mid-October the market turned volatile. Of the 31 sessions recorded up to 2026-11-27, `trading_signal` labels 19 `stressed` (VIX up to 27.6 on 11-05) and 12 `normal` by their own close. The study splits by the **previous** session's label, so as not to use the day's own close: 18 stressed, 12 normal, 1 calm. The question was whether breakouts pay in a volatile market if the exit is a bracket instead of a fixed hold. `mix micro.bracket` tests it:
 
-SPY+QQQ+IWM, net bps per trade after one round trip (days up / days):
+- Each 20 m Donchian breakout, the same ones as `mix micro.breakout`, gets an OCO stop and target at multiples of σ: the trailing 20 m realized volatility per elapsed second, scaled to 5 m (median about 8 bps).
+- Stops exit at the mid that crossed them, targets at the target, and anything else at 60 m.
+- The test is across days, because the trades within a day overlap.
+
+SPY+QQQ+IWM, net bps per trade after one round trip (days up / days, day-level t):
 
 | Bracket | Stressed (18 days) | Normal (12 days) |
 |---|---|---|
-| Stop 0.5σ / target 1σ | −0.73 (3/18, t −3.1) | −0.38 (5/12) |
-| Stop 1σ / target 2σ | −0.65 (6/18) | +1.28 (8/12, t 1.2) |
-| Stop 2σ / target 4σ | −0.78 (8/18) | +2.69 (9/12, t 1.2) |
-| Hold 30 m, no bracket | −2.62 (6/18, t −2.1) | +1.20 (6/12) |
+| Stop 0.5σ / target 1σ | −0.91 (3/18, t −4.0) | −0.65 (3/12, t −2.5) |
+| Stop 1σ / target 2σ | −0.87 (6/18, t −1.6) | +0.89 (7/12, t 1.0) |
+| Stop 2σ / target 4σ | −0.90 (8/18, t −0.5) | +2.41 (9/12, t 1.1) |
+| Hold 30 m, no bracket | −2.62 (6/18, t −2.1) | +1.20 (6/12, t 0.8) |
 
-- **In stressed sessions every bracket loses.** So do the fixed holds, and for every symbol. The market fell day to day but whipsawed intraday, so a breakout more often reverses than runs. Tight stops lose in every regime, because the noise reaches them.
-- **The pre-registered cell didn't hold up.** After the first look on 2026-11-09, the best cell, stop 2σ / target 4σ on SPY+QQQ after a normal session, was fixed for an out-of-sample check. Up to 11-09 it made +3.94 bps (7/9 days up, t 1.29). After 11-09 it made +0.32 (1/3 days up, n = 218). Three days is too few to reject it, but they don't support it.
-- **The Lévy area doesn't change that.** Agreeing breakouts do slightly better than disagreeing ones in every regime (+2.21 vs −0.92 bps at 2σ/4σ over all days), but no agreeing cell has t above 1.4, and in stressed sessions both lose.
+- **In stressed sessions every bracket loses for the three ETFs together, and every cell loses for SPY, IWM and XLE separately.** QQQ is the one exception, at +0.82 for 2σ/2σ (t 0.6); its other stressed cells are between −0.01 and −2.40. The market fell day to day but whipsawed within the day, so a breakout more often reverses than runs.
+- **Tight stops lose in every regime,** because the noise reaches them.
+- **Most of these cells are noise-sized.** In stressed sessions only three clear |t| = 2: 0.5σ/1σ (t −4.0), 1σ/1σ (t −2.5) and the 30 m hold (t −2.1). Each group's table has 35 cells, so one or two are expected by chance.
+- **The pre-registered cell didn't hold up.** After the first look on 2026-11-09, the best cell was named as the one to re-test: stop 2σ / target 4σ, SPY+QQQ, after a normal session. That was in a Claude session, not a commit, before sessions from 11-10 on existed; it was first committed on 2026-11-27, with its result. Up to 11-09 it made +3.80 bps (7/9 days up, t 1.24). After 11-09 it made +0.21 (1/3 days up, n = 218). Three days is too few to reject it, but they don't support it.
+- **The Lévy area doesn't change that.** Agreeing breakouts do better than disagreeing ones in every regime (+2.02 vs −1.10 bps at 2σ/4σ over all days), but no agreeing cell has t above 1.4, and in stressed sessions both sides are near zero or negative.
 - **XLE loses in every cell,** with a 3.3 bps round trip.
-- **Fills would be worse than shown.** Exits are at the mid. With `--stop-slip 0.5` (half a bp worse on each stop), every stressed cell loses another 0.2–0.3 bps, and the pre-registered cell after 11-09 is +0.07.
+- **Fills would be worse than shown.** The cost is the range's median spread, not the spread when a breakout fires, which is likely wider. With `--stop-slip 0.5` (half a bp worse on each stop), the stressed bracket cells lose another 0.22–0.35 bps, and the pre-registered cell after 11-09 is −0.03.
+- **The regime labels are read live** from `trading_signal`. A backfill there, or a change to its VIX bands, relabels past sessions and moves these splits.
 
-**Recommendation:** don't build a breakout or bracket strategy for volatile markets. The stressed losses are strong enough (t −2 to −3 on 18 days) to suggest the reverse, **fading** breakouts in stressed sessions. That idea came from looking at these results, though, so it needs its own pre-registered test on new stressed sessions before `trading_backtest`. Keep the 2σ/4σ normal-session cell on the list and re-read it once there are about 15 normal sessions after 11-09.
+**Recommendation:** don't build a breakout or bracket strategy for volatile markets. Fading breakouts in stressed sessions is not shown by this either:
+
+- Fading pays the round trip again, so the tight bracket's −0.91, most of which is cost, would not turn into a gain.
+- A faded bracket is a different bracket: fading 0.5σ/1σ is a 1σ stop with a 0.5σ target.
+- The 30 m hold is the only cell where a fade might clear costs: −2.62 net is about −1.8 bps before costs, so about +1.0 net faded. It is one cell of many, found by looking.
+
+Test that, if at all, as its own pre-registered cell on new stressed sessions before `trading_backtest`. Keep the 2σ/4σ normal-session cell on the list, and re-read it once there are about 15 normal sessions after 11-09.
 
 ## 3. Volatility: strong forecasts, but not a useful gate
 
@@ -174,7 +187,7 @@ The paper strategies lost money overall over the sample: **−8.7M net** across 
 | trading_micro recorder | Running on port 4020, recording SPY, QQQ, IWM and XLE; PRs #1–#10 merged |
 | Path-signature study | `mix micro.signature [FROM] [TO]`; nothing over 26 sessions |
 | Time-of-day split and breakout filter | `mix micro.signature --by-time [--source history]`, `mix micro.breakout`; nothing replicates, IWM 300 s confirmation dropped 2026-11-09 |
-| Bracket exits by vol regime | `mix micro.bracket [FROM TO] [--stop-slip BPS]`; stressed sessions lose with every bracket; 2σ/4σ normal-session cell pre-registered, out-of-sample +0.32 bps over 3 days |
+| Bracket exits by vol regime | `mix micro.bracket [FROM TO] [--stop-slip BPS]`; stressed sessions lose with every bracket (SPY+QQQ+IWM); 2σ/4σ normal-session cell named 2026-11-09, out-of-sample +0.21 bps over 3 days |
 | Opening-30-minute Lévy-area study | `mix micro.open30 [FROM TO] [--train 0.7]`; only A4 (SPY, VIX) vs the last 30 m shows anything, not robust to the split |
 | `trading_signal` Lévy-area research rows | Live from 2026-10-16, do not trade; review around 2026-10-30 |
 | `trading_backtest` Donchian + OFI study | PR #58, merged; `mix trading_backtest.donchian_ofi` |
@@ -183,4 +196,4 @@ The paper strategies lost money overall over the sample: **−8.7M net** across 
 | `trading_hub` port registration | PR #150, merged |
 | Re-check on the recorder's own data | After 4–6 weeks of `live_second_quotes` |
 
-**Caveat:** the history is 24 sessions from September–October 2026. By `trading_signal`'s labels it covers both calm and normal volatility, but no high-volatility (stressed) session. The live recording since 2026-10-14 does: 18 of its first 31 sessions are stressed (see the bracket study above).
+**Caveat:** the history is 24 sessions from September–October 2026. By `trading_signal`'s labels it covers both calm and normal volatility, but no high-volatility (stressed) session. The live recording since 2026-10-14 does: 19 of its first 31 sessions are stressed by their own label (see the bracket study above).
