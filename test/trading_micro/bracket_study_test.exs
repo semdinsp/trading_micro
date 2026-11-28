@@ -29,7 +29,20 @@ defmodule TradingMicro.BracketStudyTest do
     test "takes profit at target × sigma, and short trades are signed" do
       t = track([100.0, 99.9, 99.79, 101.0])
       assert {r, :target} = BracketStudy.exit(t, 0, -1, 10.0, {1.0, 2.0})
-      assert_in_delta r, 21.0, 0.01
+      assert_in_delta r, 20.0, 1.0e-9
+    end
+
+    test "a gap through the target is booked at the target, a gap through the stop at the mid" do
+      # 50 bps in one second, past a 20 bps target / through a 10 bps stop.
+      assert {20.0, :target} = BracketStudy.exit(track([100.0, 100.5]), 0, 1, 10.0, {1.0, 2.0})
+      assert {r, :stop} = BracketStudy.exit(track([100.0, 99.5]), 0, 1, 10.0, {1.0, 2.0})
+      assert_in_delta r, -50.0, 0.01
+    end
+
+    test "exits on time at 60 minutes when neither level is hit" do
+      t = track(Enum.map(0..3999, &(100.0 + &1 * 1.0e-6)))
+      assert {r, :time} = BracketStudy.exit(t, 0, 1, 1000.0, {1.0, 2.0})
+      assert_in_delta r, 3600 * 1.0e-6 / 100.0 * 10_000, 1.0e-6
     end
 
     test "exits at the last quote when neither level is hit" do
@@ -45,14 +58,44 @@ defmodule TradingMicro.BracketStudyTest do
     end
   end
 
+  defp upside(points),
+    do:
+      BracketStudy.day_trades(@date, points) |> Enum.find(&(&1.dir == 1 and &1.t - @open > 1500))
+
   test "day_trades/2 finds the upside breakout with a positive sigma and every bracket's exit" do
-    trades = BracketStudy.day_trades(@date, points(5_000, &mid/1))
-    tr = Enum.find(trades, &(&1.dir == 1 and &1.t - @open > 1500))
+    tr = upside(points(5_000, &mid/1))
 
     assert tr
     assert tr.sigma > 0
-    assert tr.levy in [:confirm, :against, :na]
     assert Map.keys(tr.exits) |> Enum.sort() == Enum.sort(BracketStudy.brackets())
+  end
+
+  test "the Lévy label is :confirm when order flow leads the climb, and :na with no flow" do
+    # Buying pressure starts 60s before the climb.
+    ofi = fn i -> if i >= 1440, do: 100.0, else: 0.0 end
+    led = for p <- points(5_000, &mid/1), do: %{p | ofi: ofi.(p.t - @open)}
+
+    assert upside(led).levy == :confirm
+    assert upside(points(5_000, &mid/1)).levy == :na
+  end
+
+  test "sigma counts the elapsed time of a return across unquoted seconds" do
+    # The breakout path plus an iid ±0.0005 random walk, so per-second
+    # variance is the same whether it is sampled every second or every other.
+    :rand.seed(:exsss, {1, 2, 3})
+    steps = Enum.scan(1..5_000, 0.0, fn _, acc -> acc + Enum.random([-0.0005, 0.0005]) end)
+    walk = List.to_tuple([0.0 | steps])
+    path = fn i -> mid(i) + elem(walk, i) end
+
+    every = upside(points(5_000, path))
+
+    sparse =
+      points(5_000, path)
+      |> Enum.map(fn p -> if rem(p.t - @open, 2) == 1, do: %{p | mid: nil}, else: p end)
+      |> upside()
+
+    # Read as 1s returns, the 2s returns would make sparse about sqrt(2) rougher.
+    assert_in_delta sparse.sigma / every.sigma, 1.0, 0.15
   end
 
   test "day_trades/2 skips a breakout without 100 returns of history" do
@@ -100,5 +143,14 @@ defmodule TradingMicro.BracketStudyTest do
     assert report =~ "after (out of sample)"
     assert report =~ "SPY (round trip 0.50 bps)"
     assert report =~ "note"
+
+    # Without regimes (trading_signal down) every day is "?" and the
+    # pre-registered cell is empty rather than wrong.
+    bare = BracketStudy.evaluate(trades, %{}, costs)
+    assert bare.regimes == ["all", "?"]
+    assert Enum.all?(bare.prereg, &(&1.summary == nil))
+
+    assert BracketStudy.format(bare, ~D[2026-11-02], ~D[2026-11-17], costs) =~
+             "fewer than 10 trades"
   end
 end

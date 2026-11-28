@@ -17,7 +17,9 @@ defmodule Mix.Tasks.Micro.Bracket do
   (`TradingMicro.Regimes`); without trading_signal it runs without it.
 
   Read-only. It starts the Repo and a uniquely named distributed node,
-  not the recorder, so it is safe to run next to a live server.
+  not the recorder, so it is safe to run next to a live server. Run it
+  after the close: a session still in progress is scored as far as it has
+  got.
   """
 
   use Mix.Task
@@ -48,27 +50,36 @@ defmodule Mix.Tasks.Micro.Bracket do
 
     symbols = Application.get_env(:trading_micro, :symbols, [])
 
-    {trades, mids} =
+    # Only the mean mid per symbol is needed for the cost, so keep a running
+    # {sum, count} rather than every mid of every session.
+    {trades, price_sums} =
       for date <- Date.range(from, to),
           symbol <- symbols,
           points = Quotes.rth_series(symbol, date, @table),
           points != [],
           reduce: {[], %{}} do
-        {acc, mids} ->
-          day = for %{mid: mid} when is_float(mid) <- points, do: mid
+        {acc, sums} ->
+          {sum, count} =
+            for %{mid: mid} when is_float(mid) <- points, reduce: {0.0, 0} do
+              {s, c} -> {s + mid, c + 1}
+            end
 
           found =
             date |> BracketStudy.day_trades(points) |> Enum.map(&Map.put(&1, :symbol, symbol))
 
-          {found ++ acc, Map.update(mids, symbol, day, &(day ++ &1))}
+          {found ++ acc,
+           Map.update(sums, symbol, {sum, count}, fn {s, c} -> {s + sum, c + count} end)}
       end
+
+    mean_mids = for {s, {sum, n}} <- price_sums, n > 0, into: %{}, do: {s, [sum / n]}
 
     costs =
       symbols
-      |> SignatureStudy.costs(from, to, mids, Keyword.get(opts, :notional, 100_000), @table)
+      |> SignatureStudy.costs(from, to, mean_mids, Keyword.get(opts, :notional, 100_000), @table)
       |> Map.new(fn {s, c} -> {s, c.round_trip_bps} end)
 
-    trades = Enum.filter(trades, &Map.has_key?(costs, &1.symbol))
+    {trades, uncosted} = Enum.split_with(trades, &Map.has_key?(costs, &1.symbol))
+    dropped = uncosted |> Enum.map(& &1.symbol) |> Enum.uniq()
     {regimes, regime_note} = regimes(from, to)
     slip = Keyword.get(opts, :stop_slip, 0.0)
 
@@ -79,20 +90,42 @@ defmodule Mix.Tasks.Micro.Bracket do
       BracketStudy.format(result, from, to, costs, [
         "Source: #{@table}, #{length(trades)} trades over #{days} session(s); stop slip #{slip} bps.",
         regime_note
+        | if(dropped == [],
+            do: [],
+            else: ["Dropped (no spread or price for a cost): #{Enum.join(dropped, ", ")}."]
+          )
       ])
     )
   end
 
+  # trading_signal runs on the hub's host.
   defp regimes(from, to) do
-    hub = Application.fetch_env!(:trading_micro, :hub_node)
-    [_, host] = hub |> Atom.to_string() |> String.split("@")
-
-    case Node.start(:"micro_bracket_#{System.unique_integer([:positive])}@#{host}", :longnames) do
-      {:ok, _} ->
-        TradingMicro.Regimes.previous_session(:"trading_signal@#{host}", from, to)
-
+    with hub when is_atom(hub) and hub != nil <- Application.get_env(:trading_micro, :hub_node),
+         [_, host] <- hub |> Atom.to_string() |> String.split("@"),
+         :ok <- distribute(host) do
+      TradingMicro.Regimes.previous_session(:"trading_signal@#{host}", from, to)
+    else
       {:error, reason} ->
         {%{}, "Regimes: no distributed node (#{inspect(reason)}); no regime split."}
+
+      _ ->
+        {%{}, "Regimes: no :hub_node configured to find trading_signal's host; no regime split."}
+    end
+  end
+
+  defp distribute(host) do
+    cond do
+      Node.alive?() ->
+        :ok
+
+      match?(
+        {:ok, _},
+        Node.start(:"micro_bracket_#{System.unique_integer([:positive])}@#{host}", :longnames)
+      ) ->
+        :ok
+
+      true ->
+        {:error, :node_start_failed}
     end
   end
 end

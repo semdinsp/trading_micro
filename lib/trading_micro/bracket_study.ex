@@ -1,56 +1,6 @@
 defmodule TradingMicro.BracketStudy do
-  @moduledoc """
-  Research: do 20-minute Donchian breakouts pay with an OCO bracket exit
-  scaled to recent volatility, and does that depend on the vol regime?
-  Read-only; nothing here trades. `mix micro.bracket` runs it.
-
-  ## Trades
-
-  Breakouts and entries are `TradingMicro.BreakoutStudy`'s: the same
-  signal, warm-up, repeat rule and entry at the first quoted second at
-  least 1s after the signal. At entry, `sigma` is the trailing realized
-  volatility of 1-second log mid returns over the previous 20 minutes,
-  scaled to 5 minutes, in bps. A breakout with fewer than 100 returns in
-  that window is skipped.
-
-  Each bracket `{stop, target}` (in multiples of `sigma`) exits on the
-  first quoted second whose signed mid-to-mid return is at or below
-  `-stop × sigma` or at or above `target × sigma`, or at the mid after
-  #{div(3600, 60)} minutes or the last quote, whichever comes first. Exits are
-  at that second's mid, so a gap through the stop is booked at the gapped
-  price, not at the stop. `{:hold, s}` is a plain fixed hold, for
-  comparison with `BreakoutStudy`.
-
-  `net` subtracts one taker round trip (`SignatureStudy.round_trip_cost/3`)
-  and, for stop exits, `stop_slip_bps` more, as a stand-in for a stop
-  order filling worse than the mid in a fast market.
-
-  ## Splits
-
-  - **Regime:** the previous session's `vol_state` from trading_signal
-    (`TradingMicro.Regimes`), so no split uses the day's own close.
-  - **Lévy area:** the 300s (cumulative OFI, mid) area from
-    `BreakoutStudy`, agreeing (`:confirm`) or not (`:against`) with the
-    breakout's direction.
-
-  ## Significance
-
-  Trades on one day overlap and share the day's tape, so the test is
-  across days: `t` is the mean of the daily mean net returns over its
-  standard error. With under 10 days it means little.
-
-  ## The pre-registered cell
-
-  The first look (2026-11-09, sessions 2026-10-14 to 11-09) tried about 40
-  cells. The best was stop 2σ / target 4σ on breakouts after a `normal`
-  session. `preregistered/0` fixes that cell, for SPY and QQQ together, in
-  advance; the report scores it separately before and after
-  `first_look_end/0`. Only the sessions after it are an out-of-sample test.
-  """
-
-  alias TradingMicro.BreakoutStudy
-
   @vol_lookback_s 20 * 60
+  @sigma_horizon_s 5 * 60
   @min_returns 100
   @max_hold_s 3600
   @brackets [
@@ -64,16 +14,67 @@ defmodule TradingMicro.BracketStudy do
   ]
   @etfs ~w(SPY QQQ IWM)
   @first_look_end ~D[2026-11-09]
-  @preregistered %{symbols: ~w(SPY QQQ), regime: "normal", bracket: {2.0, 4.0}, filter: :all}
+  @preregistered %{symbols: ~w(SPY QQQ), regime: "normal", bracket: {2.0, 4.0}}
+
+  @moduledoc """
+  Research: do 20-minute Donchian breakouts pay with an OCO bracket exit
+  scaled to recent volatility, and does that depend on the vol regime?
+  Read-only; nothing here trades. `mix micro.bracket` runs it.
+
+  ## Trades
+
+  Breakouts and entries are `TradingMicro.BreakoutStudy`'s: the same
+  signal, warm-up, repeat rule and entry at the first quoted second at
+  least 1s after the signal. At entry, `sigma` is the trailing realized
+  volatility of log mid returns over the previous #{div(@vol_lookback_s, 60)} minutes, per
+  elapsed second (a return across seconds with no quote counts all of
+  them) and scaled to #{div(@sigma_horizon_s, 60)} minutes, in bps. A breakout with fewer than
+  #{@min_returns} returns in that window, or a zero sigma, is skipped.
+
+  Each bracket `{stop, target}` (in multiples of `sigma`) exits on the
+  first quoted second whose signed mid-to-mid return is at or below
+  `-stop × sigma` or at or above `target × sigma`, or at the mid after
+  #{div(@max_hold_s, 60)} minutes or the last quote, whichever comes first. A stop is booked
+  at that second's mid, so a gap through it costs the gap, as a stop
+  order would. A target is booked at the target, as a resting limit
+  would fill. `{:hold, s}` is a plain fixed hold, for comparison with
+  `BreakoutStudy`.
+
+  `net` subtracts one taker round trip (`SignatureStudy.round_trip_cost/3`)
+  and, for stop exits, `:stop_slip` bps more, as a stand-in for a stop
+  order filling worse than the mid in a fast market. The round trip uses
+  the median spread over the whole range, not the spread at the breakout.
+
+  ## Splits
+
+  - **Regime:** the previous session's `vol_state` from trading_signal
+    (`TradingMicro.Regimes`), so no split uses the day's own close. A
+    session with no label is in the `"?"` column.
+  - **Lévy area:** the 300s (cumulative OFI, mid) area from
+    `BreakoutStudy`, agreeing (`:confirm`) or not (`:against`) with the
+    breakout's direction; `:na` when it is missing or exactly 0.
+
+  ## Significance
+
+  Trades on one day overlap and share the day's tape, so the test is
+  across days: `t` is the mean of the daily mean net returns over its
+  standard error. With under 10 days it means little.
+
+  ## The pre-registered cell
+
+  The first look (#{@first_look_end}, sessions 2026-10-14 to #{@first_look_end}) tried
+  about 40 cells. The best was stop 2σ / target 4σ on breakouts after a
+  `normal` session. That cell, for SPY and QQQ together, was named then as
+  the one to re-test, in a Claude session rather than a commit; it was
+  first committed here on 2026-11-27. `@preregistered` holds it, and the
+  report scores it separately before and after `@first_look_end`. Only
+  the sessions after that date are out of sample.
+  """
+
+  alias TradingMicro.BreakoutStudy
 
   @doc "Brackets, in report order."
   def brackets, do: @brackets
-
-  @doc "The last session of the first look; later sessions are out of sample."
-  def first_look_end, do: @first_look_end
-
-  @doc "The cell fixed after the first look."
-  def preregistered, do: @preregistered
 
   @doc """
   One symbol's trades for ET `date` from its `TradingMicro.Quotes.rth_series/3`
@@ -105,34 +106,40 @@ defmodule TradingMicro.BracketStudy do
   defp entry(track, i, at),
     do: Enum.find((i + 1)..(tuple_size(track) - 1)//1, &(elem(elem(track, &1), 0) >= at))
 
-  # Trailing 20m realized vol of 1s log returns, scaled to 5m, in bps.
+  # Trailing realized vol per elapsed second, scaled to @sigma_horizon_s, in
+  # bps. Seconds without a quote are folded into the next return, so they
+  # add to the elapsed time instead of being read as 1s returns.
   defp sigma(track, i) do
     {t, _} = elem(track, i)
 
-    rets =
-      Enum.reduce_while(i..1//-1, [], fn j, acc ->
+    {n, sq, elapsed} =
+      Enum.reduce_while(i..1//-1, {0, 0.0, 0}, fn j, {n, sq, el} ->
         {tj, mj} = elem(track, j)
+        {tp, mp} = elem(track, j - 1)
 
         if tj > t - @vol_lookback_s,
-          do: {:cont, [:math.log(mj / elem(elem(track, j - 1), 1)) | acc]},
-          else: {:halt, acc}
+          do: {:cont, {n + 1, sq + :math.log(mj / mp) ** 2, el + tj - tp}},
+          else: {:halt, {n, sq, el}}
       end)
 
-    n = length(rets)
+    if n >= @min_returns and sq > 0,
+      do: :math.sqrt(sq / elapsed * @sigma_horizon_s) * 10_000
+  end
 
-    if n >= @min_returns do
-      mu = Enum.sum(rets) / n
-      var = Enum.sum(Enum.map(rets, &((&1 - mu) ** 2))) / n
-      :math.sqrt(var * 300) * 10_000
+  defp levy(dir, a) when is_float(a) do
+    cond do
+      dir * a > 0 -> :confirm
+      dir * a < 0 -> :against
+      true -> :na
     end
   end
 
-  defp levy(dir, a) when is_float(a), do: if(dir * a > 0, do: :confirm, else: :against)
   defp levy(_, _), do: :na
 
   @doc """
   The exit of a trade entered at `track` index `e` in direction `dir`:
-  `{signed bps, reason}`. `track` is a tuple of `{t, mid}`.
+  `{signed bps, reason}`. `track` is a tuple of `{t, mid}`. A stop is
+  booked at the mid that crossed it, a target at the target.
   """
   def exit(track, e, dir, _sigma, {:hold, secs}) do
     {te, me} = elem(track, e)
@@ -151,7 +158,7 @@ defmodule TradingMicro.BracketStudy do
 
       cond do
         r <= -stop * sigma -> {:halt, {r, :stop}}
-        r >= target * sigma -> {:halt, {r, :target}}
+        r >= target * sigma -> {:halt, {target * sigma, :target}}
         t - te >= @max_hold_s or j == last -> {:halt, {r, :time}}
         true -> {:cont, nil}
       end
@@ -200,8 +207,17 @@ defmodule TradingMicro.BracketStudy do
 
   @doc """
   Scores `trades` (each with `:symbol`). `regimes` maps a date to
-  `%{vol: state}`. Returns `%{groups: [...], levy: [...], prereg: [...]}`
-  where each row is `%{key:, cells: %{column => summary | nil}}`.
+  `%{vol: state}`; an unlabelled day is regime `"?"`. Returns:
+
+  - `regimes`: the regime columns, `"all"` first.
+  - `groups`: `%{key: name, rows: [%{bracket:, cells: %{regime => summary}}]}`
+    per group (SPY+QQQ+IWM, then each symbol).
+  - `levy`: `%{regime:, filter: :confirm | :against, cells: %{bracket => summary}}`
+    for SPY+QQQ+IWM.
+  - `prereg`: `%{label:, summary:}` for the pre-registered cell, before and
+    after `@first_look_end`.
+
+  A summary is `summarize/4`'s, or `nil`.
   """
   @spec evaluate([map()], map(), map(), keyword()) :: map()
   def evaluate(trades, regimes, costs, opts \\ []) do
@@ -302,13 +318,14 @@ defmodule TradingMicro.BracketStudy do
     #{groups}
     ## SPY+QQQ+IWM by 300s Lévy area (net bps / day t / days up)
     #{levy}
-    S a / T b: stop at a × sigma, target at b × sigma, else exit at 60m. sigma: trailing
-    20m realized vol of 1s mid returns, scaled to 5m. Exits at the mid of the first
-    second past a level. net: after one taker round trip (and --stop-slip on stops).
+    S a / T b: stop at a × sigma, target at b × sigma, else exit at #{div(@max_hold_s, 60)}m. sigma: trailing
+    #{div(@vol_lookback_s, 60)}m realized vol of mid returns per elapsed second, scaled to #{div(@sigma_horizon_s, 60)}m. Stops
+    exit at the mid that crossed them, targets at the target. net: after one taker
+    round trip at the range's median spread (and --stop-slip on stops).
     t: mean of daily means over its standard error, across days; days up: days whose
     mean net trade was above 0. Many cells are shown, so expect a few |t| > 2 by chance;
     only the pre-registered cell after #{@first_look_end} is a clean test.
-    #{Enum.map_join(notes, "\n", & &1)}
+    #{Enum.join(notes, "\n")}
     """
   end
 
